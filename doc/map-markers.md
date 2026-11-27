@@ -41,9 +41,13 @@ All keys in one `match` must be true. Any key takes one value or a list.
 
 | Field | Meaning |
 | --- | --- |
-| `icon` | Required. Path under `Interface/PNGIconInjector/`. |
+| `icon` | Required. Path under the file's `iconRoot` (default `Interface/PNGIconInjector/`). |
 | `iconUndiscovered` | Optional. Icon for undiscovered markers. Without it, undiscovered markers keep the map's own icon. |
 | `priority` | Optional. Higher wins. Defaults: `form` 100, `location` 50, `comapIcon` 40, `locTypeAny` 30, `plugin` 20, `markerType` 10. |
+
+When rules have the same priority, the last one in the file wins. This matters for door rules: a door's destination usually has several
+location types. Hall of the Dead has `LocTypeDwelling`, `LocTypeTemple` and `LocTypeCemetery`, and almost every interior has
+`LocTypeDwelling`. Put broad types first and specific ones after them, or set `priority` on the rule that should win.
 
 ## Colors
 

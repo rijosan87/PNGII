@@ -104,6 +104,8 @@ Only the harmful version of an effect (Damage Health, not Restore Health), with 
 { "match": { "knownEffect": { "primaryValue": ["Sneak", "SneakMod", "SneakPowerMod"] } }, "statusIcon": "effects/sneak.png" }
 ```
 
+`statusIcon` paths follow the file's `iconRoot` (default `Interface/PNGIconInjector/`).
+
 ## Shipped files
 
 - Rules: `SKSE/Plugins/PNGIconInjector/07_Status-TCC.json` to `10_Status-Effects.json`

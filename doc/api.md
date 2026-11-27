@@ -103,6 +103,13 @@ if (g_pngii && g_pngii->resolveIcon(form->GetFormID(), nullptr, -1, path, sizeof
 | `resolveIcon(formID, iconLabel, soulStatus, path, capacity, &needed)` | Icon path. `iconLabel` `nullptr` unless you use your own label. |
 | `getIconLabel(formID, soulStatus, label, capacity, &needed)` | The SkyUI label for the form, e.g. `weapon_sword`. |
 | `readIconFile(path, buffer, capacity, &needed)` | Bytes of a returned icon path, loose or BSA. UI thread. |
+| `resolveIconColor(formID, iconLabel, soulStatus, &rgb)` | Version 3. The icon's item color from the settings, `0xRRGGBB`. `kNoMatch` when the icon has no rule or its category has no color. |
+| `resolveMapMarkerColor(&query, &rgb)` | Version 4. The map marker's color from the settings, `0xRRGGBB`, same query as `resolveMapMarkerIcon`. `kNoMatch` when the marker has no rule or no color. |
+| `getColorGeneration(&generation)` | Version 4. A counter that goes up whenever colors are applied. Cheap, call it every frame. |
+
+For `resolveIconColor`, request `kVersion3` and cast to `InterfaceV3`. It has every V2 field. Versions 1 and 2 still work.
+
+For the map marker color, request `kVersion4` and cast to `InterfaceV4`. `resolveMapMarkerColor` runs the full rule match, so cache the color per marker and refresh the cache when `getColorGeneration` changes.
 
 `soulStatus`: `-1` none, `0` empty, `1` partial, `2` full. `kBufferTooSmall` sets `needed`; retry with a bigger buffer.
 

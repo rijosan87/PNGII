@@ -16,6 +16,8 @@ Rule format:
 }
 ```
 
+Paths follow the file's `iconRoot` (default `Interface/PNGIconInjector/`).
+
 ## Category names
 
 `11_Categories.json` is the shipped example.
