@@ -55,6 +55,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
         src/plugin.cpp
         src/CategoryIcons.cpp
         src/LootIcons.cpp
+        src/MapMarkerCategories.cpp
         src/MapMarkerIcons.cpp
         src/QuickLootIcons.cpp
         src/IconAPI.cpp

@@ -63,8 +63,7 @@ namespace IconRules
 	};
 
 	void SetDebug(bool a_matches, bool a_timing);
-	// INI [PartySheet] bPackIcons, restart only: Load skips 19_PartySheet-Packs.json while off.
-	void SetPartySheetPacks(bool a_enabled);
+	void SetPartySheetPacks(bool a_menus, bool a_recentLoot, std::string a_itemArtFolder);
 	// INI [StatusIcons]. a_progress off skips knownEffects rules; a_maxEffects is clamped to kMaxEffectIcons and 0
 	// turns knownEffect icons off. a_harmTint (0xRRGGBB, 0 = none) tints effect icons of detrimental effects.
 	void SetIngredientIcons(bool a_progress, std::uint32_t a_maxEffects, std::uint32_t a_harmTint);
@@ -130,6 +129,8 @@ namespace IconRules
 	// Full Data-relative path (under the file's iconRoot, default Interface/PNGIconInjector/), or nullptr (keep vanilla).
 	const std::string* Find(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status);
 	const std::string* FindOrigin(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status);
+	bool IsPackArt(RE::FormID a_formID, std::int32_t a_status);
+	const std::string* FindRecentLoot(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status);
 	// categoryIcons: full path for a category label (case-insensitive), or nullptr. Built once at load.
 	const std::string* FindCategoryIcon(std::string_view a_label);
 
@@ -153,6 +154,7 @@ namespace IconRules
 	bool UsesCoMAPNames();
 	void SetCoMAP(MMF::MapMarkerInterface* a_intfc);
 	bool HasCoMAP();
+	std::string CoMAPName(RE::TESObjectREFR* a_ref);
 	void LogStats();
 	void ClearCache();
 }

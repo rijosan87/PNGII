@@ -30,6 +30,7 @@ namespace LootIcons
 		};
 
 		std::atomic<bool>   g_enabled = true;
+		std::atomic<double> g_iconScale = 1.0;
 		std::mutex          g_lock;
 		std::deque<Pending> g_pending;
 
@@ -106,13 +107,14 @@ namespace LootIcons
 			const std::string_view name = a_argCount > 0 && a_args[0].IsString() ? a_args[0].GetString() : ""sv;
 			const std::string_view label = a_argCount > 2 && a_args[2].IsString() ? a_args[2].GetString() : ""sv;
 			const RE::FormID       form = name.empty() ? 0 : TakeForm(name);
-			const std::string* path = IconRules::Find(form, label, -1);
+			const std::string* path = IconRules::FindRecentLoot(form, label, -1);
 
 			RE::GFxValue list;
 			const double listScale = a_card.GetMember("_parent", &list) && list.IsDisplayObject() ?
 			                             Num(list, "_yscale", 100.0) / 100.0 :
 			                             1.0;
-			const std::string* url = path ? TextureManager::GetURL(*path, TextureManager::StageToScreenPx(kCardIconSize * listScale)) : nullptr;
+			const double size = kCardIconSize * g_iconScale.load();
+			const std::string* url = path ? TextureManager::GetURL(*path, TextureManager::StageToScreenPx(size * listScale)) : nullptr;
 			if (a_log) {
 				logger::debug("loot card \"{}\" label {}: form {:08X} -> {}", name, label, form, url ? path->c_str() : "vanilla");
 			}
@@ -124,9 +126,10 @@ namespace LootIcons
 				return;
 			}
 
-			const double scale = kCardIconSize / kLoadedImageSize * 100.0;
-			holder.SetMember("_x", RE::GFxValue(Num(icon, "_x", 0.0)));
-			holder.SetMember("_y", RE::GFxValue(Num(icon, "_y", 0.0)));
+			const double scale = size / kLoadedImageSize * 100.0;
+			const double offset = (size - kCardIconSize) / 2.0;
+			holder.SetMember("_x", RE::GFxValue(Num(icon, "_x", 0.0) - offset));
+			holder.SetMember("_y", RE::GFxValue(Num(icon, "_y", 0.0) - offset));
 			holder.SetMember("_xscale", RE::GFxValue(scale));
 			holder.SetMember("_yscale", RE::GFxValue(scale));
 
@@ -262,6 +265,11 @@ namespace LootIcons
 	void SetEnabled(bool a_enabled)
 	{
 		g_enabled = a_enabled;
+	}
+
+	void SetIconScale(double a_scale)
+	{
+		g_iconScale = std::clamp(a_scale, 1.0, 2.0);
 	}
 
 	void Install()

@@ -1,5 +1,6 @@
 #include "ItemTints.h"
 #include "IconLabels.h"
+#include "IconRules.h"
 
 namespace ItemTints
 {
@@ -102,6 +103,9 @@ namespace ItemTints
 	{
 		// Without any color the label lookup is skipped entirely, so rows cost nothing extra by default.
 		if (!g_any || !a_formID) {
+			return 0;
+		}
+		if (IconRules::IsPackArt(a_formID, a_status)) {
 			return 0;
 		}
 		const char* label = IconLabels::ForFormID(a_formID, a_status);

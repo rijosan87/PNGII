@@ -2,6 +2,7 @@
 #include "ColorPresets.h"
 #include "IconRules.h"
 #include "ItemTints.h"
+#include "MapMarkerCategories.h"
 #include "Localization.h"
 #include "Settings.h"
 #include "TCCItemStatus.h"
@@ -145,31 +146,42 @@ namespace SettingsMenu
 			}
 		}
 
-		void ColorsPage()
+		void PresetPicker(ColorPresets::Group a_group)
 		{
-			Toggle("Colors.UseCustom", "Colors", "bUseCustomColors");
-			ImGuiMCP::BeginDisabled(std::string_view(g_ini.GetValue("Colors", "bUseCustomColors", "1")) == "0");
-
-			static int preset = 0;
-			ImGuiMCP::SetNextItemWidth(200.0f);
+			static std::array<int, 3> chosen{};
+			auto& preset = chosen[static_cast<std::size_t>(a_group)];
+			if (ColorPresets::kPresets[preset].group != a_group) {
+				const auto first = std::ranges::find(ColorPresets::kPresets, a_group, &ColorPresets::Preset::group);
+				preset = static_cast<int>(first - std::begin(ColorPresets::kPresets));
+			}
 			const auto presetName = [](int a_index) -> const std::string& { return Get(std::format("Presets.{}", ColorPresets::kPresets[a_index].key)); };
-			if (ImGuiMCP::BeginCombo("##pngii_color_preset", presetName(preset).c_str())) {
+			const auto id = static_cast<int>(a_group);
+			ImGuiMCP::SetNextItemWidth(200.0f);
+			if (ImGuiMCP::BeginCombo(std::format("##pngii_color_preset{}", id).c_str(), presetName(preset).c_str())) {
 				for (int i = 0; i < static_cast<int>(std::size(ColorPresets::kPresets)); ++i) {
-					if (ImGuiMCP::Selectable(std::format("{}##{}", presetName(i), i).c_str(), i == preset)) {
+					if (ColorPresets::kPresets[i].group == a_group &&
+						ImGuiMCP::Selectable(std::format("{}##{}", presetName(i), i).c_str(), i == preset)) {
 						preset = i;
 					}
 				}
 				ImGuiMCP::EndCombo();
 			}
 			ImGuiMCP::SameLine();
-			if (ImGuiMCP::Button(Label("Colors.ApplyPreset", "pngii_apply_preset").c_str())) {
-				for (const auto* key : ColorPresets::AllKeys()) {
+			if (ImGuiMCP::Button(Label("Colors.ApplyPreset", std::format("pngii_apply_preset{}", id)).c_str())) {
+				for (const auto* key : ColorPresets::KeysFor(a_group)) {
 					Set("Colors", key, ColorPresets::ValueFor(ColorPresets::kPresets[preset], key));
 				}
 			}
+		}
+
+		void ColorsPage()
+		{
+			Toggle("Colors.UseCustom", "Colors", "bUseCustomColors");
+			ImGuiMCP::BeginDisabled(std::string_view(g_ini.GetValue("Colors", "bUseCustomColors", "1")) == "0");
 
 			if (ImGuiMCP::BeginTabBar("##pngii_color_tabs")) {
 				if (ImGuiMCP::BeginTabItem(Label("Colors.TabStatus", "tab_color_status").c_str())) {
+					PresetPicker(ColorPresets::Group::kStatus);
 					Color("Colors.NewItem", "sNewItem");
 					Color("Colors.BestInClass", "sBestInClass");
 					Color("Colors.QuestItem", "sQuestItem");
@@ -178,6 +190,7 @@ namespace SettingsMenu
 					ImGuiMCP::EndTabItem();
 				}
 				if (ImGuiMCP::BeginTabItem(Label("Colors.TabItems", "tab_color_items").c_str())) {
+					PresetPicker(ColorPresets::Group::kItems);
 					ImGuiMCP::TextDisabled("%s", Get("Colors.ItemsHelp").c_str());
 					// Sorted by translated name, rebuilt on a language change.
 					const auto name = [](const char* a_key) -> const std::string& { return Get(std::format("ItemTints.{}", a_key)); };
@@ -213,8 +226,17 @@ namespace SettingsMenu
 					ImGuiMCP::EndTabItem();
 				}
 				if (ImGuiMCP::BeginTabItem(Label("Colors.TabMapMarkers", "tab_color_mapmarkers").c_str())) {
-					Color("Colors.MapMarkerWorld", "sMapMarkerWorld");
+					PresetPicker(ColorPresets::Group::kMap);
 					Color("Colors.MapMarkerLocal", "sMapMarkerLocal");
+					Color({}, "sMapMarkerWorld");
+					ImGuiMCP::SameLine();
+					if (ImGuiMCP::CollapsingHeader(std::format("{} ({})###sMapMarkerWorld", Get("Colors.MapMarkerWorld"), MapMarkerCategories::kCount).c_str())) {
+						ImGuiMCP::Indent();
+						for (const auto& category : MapMarkerCategories::kCategories) {
+							Color(std::format("MapTints.{}", category.key), category.key);
+						}
+						ImGuiMCP::Unindent();
+					}
 					ImGuiMCP::EndTabItem();
 				}
 				ImGuiMCP::EndTabBar();
@@ -244,9 +266,18 @@ namespace SettingsMenu
 			}
 			Header("Other.OtherMods");
 			Toggle("Other.TrueHUD", "TrueHUD", "bRecentLootIcons");
+			ImGuiMCP::BeginDisabled(std::string_view(g_ini.GetValue("TrueHUD", "bRecentLootIcons", "1")) == "0");
+			float lootScale = 1.0f;
+			const std::string_view lootScaleText = g_ini.GetValue("TrueHUD", "fRecentLootIconScale", "1.00");
+			std::from_chars(lootScaleText.data(), lootScaleText.data() + lootScaleText.size(), lootScale);
+			if (ImGuiMCP::SliderFloat(Label("Other.RecentLootIconScale", "fRecentLootIconScale").c_str(), &lootScale, 1.0f, 2.0f, "%.2f")) {
+				Set("TrueHUD", "fRecentLootIconScale", std::format("{:.2f}", lootScale));
+			}
+			ImGuiMCP::EndDisabled();
 			Toggle("Other.QuickLoot", "QuickLoot", "bLootMenuIcons");
 			// Rules load once at kDataLoaded, so this one is read only at launch.
 			Toggle("Other.PartySheetPacks", "PartySheet", "bPackIcons");
+			Toggle("Other.PartySheetPacksRecentLoot", "PartySheet", "bPackIconsRecentLoot");
 			Toggle("Other.WorldMap", "MapMarkers", "bWorldMap");
 			Toggle("Other.LocalMap", "MapMarkers", "bLocalMap");
 			Header("Other.Rendering");

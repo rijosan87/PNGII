@@ -1,5 +1,6 @@
 #include "MapMarkerIcons.h"
 #include "IconRules.h"
+#include "MapMarkerCategories.h"
 #include "StatusIcons.h"
 #include "TextureManager.h"
 
@@ -18,6 +19,7 @@ namespace MapMarkerIcons
 		constexpr auto kDoneMember = "pngii_mmDone";
 		// configUI draws without knowing which Map.MapMenu instance owns the clip.
 		constexpr auto kLocalMember = "pngii_mmLocal";
+		constexpr auto kCategoryMember = "pngii_mmCat";
 		constexpr std::int32_t kHolderDepth = 5000;
 		// BSScaleformImageLoader::LoadImage reports every registered image as 64x64.
 		constexpr double kLoadedImageSize = 64.0;
@@ -27,6 +29,7 @@ namespace MapMarkerIcons
 
 		std::array<std::atomic<bool>, 2> g_mapEnabled{ true, true };
 		std::array<std::atomic<std::uint32_t>, 2> g_tints{};
+		std::array<std::atomic<std::uint32_t>, MapMarkerCategories::kCount> g_categoryTints{};
 		double g_stageHeight = kInventoryStageHeight;
 		bool g_warnedMismatch = false;
 		bool g_coMAPMissingLogged = false;
@@ -132,7 +135,27 @@ namespace MapMarkerIcons
 			if (const auto* path = IconRules::FindMapMarkerIcon(query, undiscovered)) {
 				a_clip.SetMember(kPathMember, RE::GFxValue(path->c_str()));
 				a_clip.SetMember(kLocalMember, RE::GFxValue(a_local));
+				const int category = query.isDoor ? MapMarkerCategories::kNone : MapMarkerCategories::For(query.markerType, ref.get());
+				a_clip.SetMember(kCategoryMember, RE::GFxValue(static_cast<double>(category)));
 			}
+		}
+
+		std::uint32_t TintFor(bool a_local, int a_category)
+		{
+			if (a_local) {
+				return g_tints[1].load();
+			}
+			if (a_category >= 0 && a_category < MapMarkerCategories::kCount) {
+				if (const auto own = g_categoryTints[a_category].load()) {
+					return own;
+				}
+			}
+			return g_tints[0].load();
+		}
+
+		std::uint32_t TintFor(const RE::GFxValue& a_clip)
+		{
+			return TintFor(Bool(a_clip, kLocalMember, false), static_cast<int>(Num(a_clip, kCategoryMember, MapMarkerCategories::kNone)));
 		}
 
 		void Draw(RE::GFxMovie& a_movie, RE::GFxValue& a_clip)
@@ -208,7 +231,7 @@ namespace MapMarkerIcons
 			if (!holder.CreateEmptyMovieClip(&image, "pngii_mmImage", 0)) {
 				return;
 			}
-			if (const auto tint = g_tints[Bool(a_clip, kLocalMember, false) ? 1 : 0].load()) {
+			if (const auto tint = TintFor(a_clip)) {
 				StatusIcons::SetTint(a_movie, holder, tint);
 			}
 
@@ -407,6 +430,25 @@ namespace MapMarkerIcons
 	{
 		g_tints[0] = a_world;
 		g_tints[1] = a_local;
+	}
+
+	void SetCategoryTints(const std::function<std::uint32_t(const char*)>& a_read)
+	{
+		for (int i = 0; i < MapMarkerCategories::kCount; ++i) {
+			g_categoryTints[i] = a_read(MapMarkerCategories::kCategories[i].key);
+		}
+	}
+
+	std::uint32_t ColorFor(const PNGII::API::MapMarkerQuery& a_query)
+	{
+		auto* ref = a_query.formID ? RE::TESForm::LookupByID<RE::TESObjectREFR>(a_query.formID) : nullptr;
+		const int category = a_query.isDoor ? MapMarkerCategories::kNone : MapMarkerCategories::For(a_query.markerType, ref);
+		return TintFor(a_query.isLocal != 0, category);
+	}
+
+	std::size_t ActiveCategoryCount()
+	{
+		return static_cast<std::size_t>(std::ranges::count_if(g_categoryTints, [](const auto& a_tint) { return a_tint.load() != 0; }));
 	}
 
 	void Install()

@@ -35,4 +35,12 @@ namespace IconAPI
 
 	using FileReader = bool (*)(const char* a_path, std::vector<std::uint8_t>& a_out);
 	void SetFileReader(FileReader a_reader) noexcept;
+
+	using Tinter = std::uint32_t (*)(std::uint32_t formID, std::int32_t soulStatus);
+	void SetTinter(Tinter a_tinter) noexcept;
+
+	using MapTinter = std::uint32_t (*)(const PNGII::API::MapMarkerQuery& a_query);
+	void SetMapTinter(MapTinter a_tinter) noexcept;
+
+	void BumpColorGeneration() noexcept;
 }

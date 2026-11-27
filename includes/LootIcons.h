@@ -5,5 +5,6 @@
 namespace LootIcons
 {
 	void SetEnabled(bool a_enabled);
+	void SetIconScale(double a_scale);
 	void Install();
 }

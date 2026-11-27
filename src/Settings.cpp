@@ -2,13 +2,14 @@
 #include "IconRules.h"
 #include "ItemTints.h"
 #include "LootIcons.h"
+#include "MapMarkerCategories.h"
+#include "IconAPI.h"
 #include "MapMarkerIcons.h"
 #include "MenuToggles.h"
 #include "QuickLootIcons.h"
 #include "RowIcons.h"
 #include "StatusIcons.h"
 #include "TextureManager.h"
-#include <REX/W32/KERNEL32.h>
 #include <SimpleIni.h>
 
 namespace Settings
@@ -16,6 +17,13 @@ namespace Settings
 	namespace
 	{
 		constexpr auto kIni = ".\\Data\\SKSE\\Plugins\\PNGIconInjector.ini";
+
+		CSimpleIniA g_file;
+
+		void ReadIni(const char* a_section, const char* a_key, const char* a_default, char* a_buf, std::size_t a_size)
+		{
+			strncpy_s(a_buf, a_size, g_file.GetValue(a_section, a_key, a_default), _TRUNCATE);
+		}
 
 		struct IniDefault
 		{
@@ -50,8 +58,11 @@ namespace Settings
 				{ "StatusIcons", "fStatusIconSize", "0.65" },
 				{ "Icons", "bSharpSVG", "1" },
 				{ "TrueHUD", "bRecentLootIcons", "1" },
+				{ "TrueHUD", "fRecentLootIconScale", "1.00" },
 				{ "QuickLoot", "bLootMenuIcons", "1" },
 				{ "PartySheet", "bPackIcons", "0" },
+				{ "PartySheet", "bPackIconsRecentLoot", "1" },
+				{ "PartySheet", "sItemArtFolder", "Interface/PartySheet/Items/" },
 				{ "MapMarkers", "bWorldMap", "1" },
 				{ "MapMarkers", "bLocalMap", "1" },
 				{ "Colors", "bUseCustomColors", "1" },
@@ -75,6 +86,9 @@ namespace Settings
 			}
 			for (const auto& sub : ItemTints::kSubs) {
 				keys.push_back(sub.key);
+			}
+			for (const auto& category : MapMarkerCategories::kCategories) {
+				keys.push_back(category.key);
 			}
 			return keys;
 		}
@@ -144,7 +158,7 @@ namespace Settings
 			std::uint32_t color = 0xFFFFFF;
 			parse(Default("Colors", a_key), color);
 			char buf[16]{};
-			REX::W32::GetPrivateProfileStringA("Colors", a_key, "", buf, sizeof(buf), kIni);
+			ReadIni("Colors", a_key, "", buf, sizeof(buf));
 			if (std::uint32_t value = 0; parse(buf, value)) {
 				color = value;
 			}
@@ -153,18 +167,22 @@ namespace Settings
 
 		void Apply(bool a_startup)
 		{
+			g_file.Reset();
+			if (g_file.LoadFile(kIni) < SI_OK) {
+				logger::warn("PNGIconInjector.ini unreadable, using defaults");
+			}
 			char buf[16]{};
 			const auto readOn = [&](const char* a_section, const char* a_key) {
-				REX::W32::GetPrivateProfileStringA(a_section, a_key, "1", buf, sizeof(buf), kIni);
+				ReadIni(a_section, a_key, "1", buf, sizeof(buf));
 				return std::string_view(buf) != "0";
 			};
 
-			REX::W32::GetPrivateProfileStringA("Debug", "sLogLevel", "info", buf, sizeof(buf), kIni);
+			ReadIni("Debug", "sLogLevel", "info", buf, sizeof(buf));
 			const std::string_view level(buf);
 			spdlog::set_level(level == "debug" ? spdlog::level::debug : level == "off" ? spdlog::level::off : spdlog::level::info);
-			REX::W32::GetPrivateProfileStringA("Debug", "bLogMatches", "0", buf, sizeof(buf), kIni);
+			ReadIni("Debug", "bLogMatches", "0", buf, sizeof(buf));
 			const bool logMatches = std::string_view(buf) == "1";
-			REX::W32::GetPrivateProfileStringA("Debug", "bLogTiming", "0", buf, sizeof(buf), kIni);
+			ReadIni("Debug", "bLogTiming", "0", buf, sizeof(buf));
 			const bool logTiming = std::string_view(buf) == "1";
 			IconRules::SetDebug(logMatches, logTiming);
 			RowIcons::SetTiming(logTiming);
@@ -172,7 +190,7 @@ namespace Settings
 
 			const bool showProgress = readOn("StatusIcons", "bShowIngredientProgress");
 			const bool showEffects = readOn("StatusIcons", "bShowEffectIcons");
-			REX::W32::GetPrivateProfileStringA("StatusIcons", "iMaxEffectIcons", "", buf, sizeof(buf), kIni);
+			ReadIni("StatusIcons", "iMaxEffectIcons", "", buf, sizeof(buf));
 			std::uint32_t maxEffectIcons = IconRules::kDefaultMaxEffectIcons;
 			std::from_chars(buf, buf + std::string_view(buf).size(), maxEffectIcons);
 			maxEffectIcons = (std::min)(maxEffectIcons, IconRules::kMaxEffectIcons);
@@ -189,8 +207,10 @@ namespace Settings
 			const std::uint32_t mapWorldTint = tint("sMapMarkerWorld");
 			const std::uint32_t mapLocalTint = tint("sMapMarkerLocal");
 			MapMarkerIcons::SetTints(mapWorldTint, mapLocalTint);
+			MapMarkerIcons::SetCategoryTints(tint);
+			IconAPI::BumpColorGeneration();
 			IconRules::SetIngredientIcons(showProgress, showEffects ? maxEffectIcons : 0, harmTint);
-			REX::W32::GetPrivateProfileStringA("StatusIcons", "fStatusIconSize", "0.65", buf, sizeof(buf), kIni);
+			ReadIni("StatusIcons", "fStatusIconSize", "0.65", buf, sizeof(buf));
 			double statusSize = 0.65;
 			std::from_chars(buf, buf + std::string_view(buf).size(), statusSize);
 			StatusIcons::SetSize(statusSize);
@@ -224,24 +244,30 @@ namespace Settings
 			const bool worldMapIcons = readOn("MapMarkers", "bWorldMap");
 			const bool localMapIcons = readOn("MapMarkers", "bLocalMap");
 			LootIcons::SetEnabled(lootIcons);
+			ReadIni("TrueHUD", "fRecentLootIconScale", "1.00", buf, sizeof(buf));
+			double lootScale = 1.0;
+			std::from_chars(buf, buf + std::string_view(buf).size(), lootScale);
+			LootIcons::SetIconScale(lootScale);
 			QuickLootIcons::SetEnabled(quickLootIcons);
 			MapMarkerIcons::SetMapsEnabled(worldMapIcons, localMapIcons);
-
-			// Registered textures keep their raster; the pack rule file loads once at kDataLoaded.
-			const bool partySheetPacks = readOn("PartySheet", "bPackIcons");
 			if (a_startup) {
 				TextureManager::SetSharpSVG(readOn("Icons", "bSharpSVG"));
-				IconRules::SetPartySheetPacks(partySheetPacks);
 			}
+			const bool partySheetPacks = readOn("PartySheet", "bPackIcons");
+			const bool partySheetLootPacks = readOn("PartySheet", "bPackIconsRecentLoot");
+			char folder[MAX_PATH]{};
+			ReadIni("PartySheet", "sItemArtFolder", "Interface/PartySheet/Items/", folder, sizeof(folder));
+			IconRules::SetPartySheetPacks(partySheetPacks, partySheetLootPacks, folder);
 
 			logger::info("settings{}: menus off=[{}] itemTabs={} craftingTabs={} status={} museum={} quest={} enchantment={} new={} upgrade={}",
 				a_startup ? "" : " (reloaded)", menusOff, MenuToggles::g_itemTabs, MenuToggles::g_craftingTabs, sources.enabled,
 				sources.museum, sources.questItem, sources.enchantment, sources.newItem, sources.upgrade);
-			logger::info("colors: custom={} new={:06X} best={:06X} quest={:06X} favorite={:06X} mapWorld={:06X} mapLocal={:06X} (0 = art colors), item tints set={}", customColors,
-				colors.newItem, colors.bestInClass, colors.questItem, colors.favorite, mapWorldTint, mapLocalTint, ItemTints::ActiveCount());
-			logger::info("debug: logMatches={} logTiming={}, ingredient progress={} effects={} iMaxEffectIcons={} harmTint={:06X} statusIconSize={} recentLootIcons={} quickLootIcons={} worldMapIcons={} localMapIcons={} partySheetPacks={}",
+			logger::info("colors: custom={} new={:06X} best={:06X} quest={:06X} favorite={:06X} mapWorld={:06X} mapLocal={:06X} (0 = art colors), item tints set={}, map categories set={}", customColors,
+				colors.newItem, colors.bestInClass, colors.questItem, colors.favorite, mapWorldTint, mapLocalTint, ItemTints::ActiveCount(),
+				MapMarkerIcons::ActiveCategoryCount());
+			logger::info("debug: logMatches={} logTiming={}, ingredient progress={} effects={} iMaxEffectIcons={} harmTint={:06X} statusIconSize={} recentLootIcons={} lootIconScale={:.2f} quickLootIcons={} worldMapIcons={} localMapIcons={} partySheetPacks={} partySheetLootPacks={}",
 				logMatches, logTiming, showProgress, showEffects, maxEffectIcons, harmTint,
-				std::clamp(statusSize, StatusIcons::kMinSize, StatusIcons::kMaxSize), lootIcons, quickLootIcons, worldMapIcons, localMapIcons, partySheetPacks);
+				std::clamp(statusSize, StatusIcons::kMinSize, StatusIcons::kMaxSize), lootIcons, lootScale, quickLootIcons, worldMapIcons, localMapIcons, partySheetPacks, partySheetLootPacks);
 		}
 	}
 

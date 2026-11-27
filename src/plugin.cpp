@@ -10,6 +10,7 @@
 #include "IconAPI.h"
 #include "IconLabels.h"
 #include "IconRules.h"
+#include "ItemTints.h"
 #include "Localization.h"
 #include "NewItems.h"
 #include "StatusIcons.h"
@@ -45,6 +46,8 @@ namespace
 			// Map rules need no keyword pass.
 			IconAPI::SetMapProvider(IconRules::MapMarkerProvider());
 			IconAPI::SetFileReader(TextureManager::ReadFile);
+			IconAPI::SetTinter(ItemTints::For);
+			IconAPI::SetMapTinter(MapMarkerIcons::ColorFor);
 			RowIcons::Install();
 			CategoryIcons::Install();
 			LootIcons::Install();

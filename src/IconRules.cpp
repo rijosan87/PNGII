@@ -11,8 +11,7 @@ namespace IconRules
 		constexpr auto kRuleFolder = "Data/SKSE/Plugins/PNGIconInjector";
 		// PNGs are read as raw bytes via BSResourceNiBinaryStream, so any Data path works; only template.dds must stay under Textures\.
 		constexpr auto kIconRoot = "Interface/PNGIconInjector/"sv;
-		// Rule file generated from the Party Sheet icon packs (iconRoot Interface/PartySheet/Items/); gated by [PartySheet] bPackIcons.
-		constexpr auto kPartySheetPacksFile = "19_partysheet-packs.json"sv;
+		constexpr auto kPackMarker = "partySheetPack";
 		constexpr std::int32_t kFormTier = 100;
 		constexpr std::int32_t kTypeTier = 10;
 		constexpr std::int32_t kKeywordTier = 30;
@@ -164,7 +163,17 @@ namespace IconRules
 			bool logTiming = false;
 		};
 		Settings g_debug;
-		bool g_partySheetPacks = false;
+		std::unordered_map<RE::FormID, const Rule*> g_packByForm;
+		std::unordered_map<RE::FormType, std::vector<const Rule*>> g_packByType;
+		std::vector<const Rule*> g_packAnyType;
+		std::unordered_map<RE::FormID, const Rule*> g_packCache;
+		std::vector<std::pair<std::string, nlohmann::json>> g_packFiles;
+		std::string g_itemArtFolder = "Interface/PartySheet/Items/";
+		bool g_loadingPack = false;
+		bool g_menuPacks = false;
+		bool g_lootPacks = false;
+		bool g_baseLoaded = false;
+		bool g_packLoaded = false;
 		std::uint32_t g_maxEffectIcons = kDefaultMaxEffectIcons;
 		bool g_showProgress = true;
 		std::uint32_t g_harmTint = 0;
@@ -374,6 +383,29 @@ namespace IconRules
 			return best;
 		}
 
+		const Rule* ResolvePack(RE::FormID a_formID)
+		{
+			if (const auto it = g_packCache.find(a_formID); it != g_packCache.end()) {
+				return it->second;
+			}
+			const Rule* best = nullptr;
+			if (const auto* form = RE::TESForm::LookupByID(a_formID)) {
+				if (const auto it = g_packByForm.find(a_formID); it != g_packByForm.end()) {
+					best = it->second;
+				}
+				if (const auto it = g_packByType.find(form->GetFormType()); it != g_packByType.end()) {
+					if (const auto* candidate = FirstPassing(it->second, *form); candidate && Better(candidate, best)) {
+						best = candidate;
+					}
+				}
+				if (const auto* candidate = FirstPassing(g_packAnyType, *form); candidate && Better(candidate, best)) {
+					best = candidate;
+				}
+			}
+			g_packCache.emplace(a_formID, best);
+			return best;
+		}
+
 		std::string Lower(std::string_view a_text)
 		{
 			std::string text{ a_text };
@@ -448,7 +480,7 @@ namespace IconRules
 			return g_statusIconCache.emplace(a_formID, std::move(found)).first->second;
 		}
 
-		const Rule* Best(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status)
+		const Rule* Best(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status, bool a_packs)
 		{
 			const auto* best = a_formID ? Resolve(a_formID) : nullptr;
 			if (const auto* label = ResolveLabel(a_label); label && Better(label, best)) {
@@ -457,14 +489,21 @@ namespace IconRules
 			if (const auto* status = ResolveStatus(a_formID, a_status); status && Better(status, best)) {
 				best = status;
 			}
+			if (a_packs && g_packLoaded && a_formID) {
+				if (const auto* pack = ResolvePack(a_formID); pack && Better(pack, best)) {
+					best = pack;
+				}
+			}
 			return best;
 		}
 
-		RE::FormID ResolveForm(std::string_view a_text, const std::string& a_origin)
+		RE::FormID ResolveForm(std::string_view a_text, const std::string& a_origin, bool a_quiet = false)
 		{
 			const auto bar = a_text.find('|');
 			if (bar == std::string_view::npos || bar == 0) {
-				logger::warn("{}: bad form string '{}' (expected Plugin|hexID)", a_origin, a_text);
+				if (!a_quiet) {
+					logger::warn("{}: bad form string '{}' (expected Plugin|hexID)", a_origin, a_text);
+				}
 				return 0;
 			}
 			const auto plugin = a_text.substr(0, bar);
@@ -475,21 +514,27 @@ namespace IconRules
 			RE::FormID local = 0;
 			const auto [ptr, ec] = std::from_chars(id.data(), id.data() + id.size(), local, 16);
 			if (ec != std::errc{} || ptr != id.data() + id.size()) {
-				logger::warn("{}: bad form ID '{}'", a_origin, a_text);
+				if (!a_quiet) {
+					logger::warn("{}: bad form ID '{}'", a_origin, a_text);
+				}
 				return 0;
 			}
 
 			auto* handler = RE::TESDataHandler::GetSingleton();
 			const auto* file = handler ? handler->LookupModByName(plugin) : nullptr;
 			if (!file || file->compileIndex == 0xFF) {
-				logger::warn("{}: plugin not loaded '{}'", a_origin, plugin);
+				if (!a_quiet) {
+					logger::warn("{}: plugin not loaded '{}'", a_origin, plugin);
+				}
 				return 0;
 			}
 			// xEdit IDs often include the load-order prefix; LookupFormID adds it unmasked.
 			local &= file->IsLight() ? 0xFFF : 0xFFFFFF;
 			const auto formID = handler->LookupFormID(local, plugin);
 			if (!formID || !RE::TESForm::LookupByID(formID)) {
-				logger::warn("{}: form not found '{}'", a_origin, a_text);
+				if (!a_quiet) {
+					logger::warn("{}: form not found '{}'", a_origin, a_text);
+				}
 				return 0;
 			}
 			return formID;
@@ -526,58 +571,71 @@ namespace IconRules
 			return nullptr;
 		}
 
+		struct KeywordCounts
+		{
+			std::size_t resolved = 0;
+			std::size_t unknown = 0;
+			std::size_t disabled = 0;
+		};
+
+		void ResolveRuleKeywords(Rule& rule, KeywordCounts& a_counts)
+		{
+			auto& resolved = a_counts.resolved;
+			auto& unknown = a_counts.unknown;
+			for (const auto& id : rule.allIds) {
+				if (const auto* keyword = FindKeyword(id, rule.origin)) {
+					rule.all.push_back(keyword);
+					++resolved;
+				} else {
+					rule.disabled = true;
+					++unknown;
+				}
+			}
+			for (const auto& id : rule.anyIds) {
+				if (const auto* keyword = FindKeyword(id, rule.origin)) {
+					rule.any.push_back(keyword);
+					++resolved;
+				} else {
+					++unknown;
+				}
+			}
+			if (!rule.anyIds.empty() && rule.any.empty()) {
+				rule.disabled = true;
+			}
+			for (const auto& id : rule.effectAllIds) {
+				if (const auto* keyword = FindKeyword(id, rule.origin)) {
+					rule.effectAll.push_back(keyword);
+					++resolved;
+				} else {
+					rule.disabled = true;
+					++unknown;
+				}
+			}
+			for (const auto& id : rule.effectAnyIds) {
+				if (const auto* keyword = FindKeyword(id, rule.origin)) {
+					rule.effectAny.push_back(keyword);
+					++resolved;
+				} else {
+					++unknown;
+				}
+			}
+			if (!rule.effectAnyIds.empty() && rule.effectAny.empty()) {
+				rule.disabled = true;
+			}
+			if (rule.disabled) {
+				++a_counts.disabled;
+			}
+		}
+
 		void ResolveKeywords()
 		{
 			const auto start = g_debug.logTiming ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 			g_keywordsResolved = true;
-			std::size_t resolved = 0;
-			std::size_t unknown = 0;
-			std::size_t disabled = 0;
+			KeywordCounts counts;
 			for (auto& rule : g_rules) {
-				for (const auto& id : rule.allIds) {
-					if (const auto* keyword = FindKeyword(id, rule.origin)) {
-						rule.all.push_back(keyword);
-						++resolved;
-					} else {
-						rule.disabled = true;
-						++unknown;
-					}
-				}
-				for (const auto& id : rule.anyIds) {
-					if (const auto* keyword = FindKeyword(id, rule.origin)) {
-						rule.any.push_back(keyword);
-						++resolved;
-					} else {
-						++unknown;
-					}
-				}
-				if (!rule.anyIds.empty() && rule.any.empty()) {
-					rule.disabled = true;
-				}
-				for (const auto& id : rule.effectAllIds) {
-					if (const auto* keyword = FindKeyword(id, rule.origin)) {
-						rule.effectAll.push_back(keyword);
-						++resolved;
-					} else {
-						rule.disabled = true;
-						++unknown;
-					}
-				}
-				for (const auto& id : rule.effectAnyIds) {
-					if (const auto* keyword = FindKeyword(id, rule.origin)) {
-						rule.effectAny.push_back(keyword);
-						++resolved;
-					} else {
-						++unknown;
-					}
-				}
-				if (!rule.effectAnyIds.empty() && rule.effectAny.empty()) {
-					rule.disabled = true;
-				}
-				if (rule.disabled) {
-					++disabled;
-				}
+				ResolveRuleKeywords(rule, counts);
 			}
+			const auto [resolved, unknown, disabled] = counts;
 			logger::info("IconRules: resolved {} keywords, {} unknown, {} rules disabled", resolved, unknown, disabled);
 			if (g_debug.logTiming) {
 				logger::info("keyword resolve {} us", std::chrono::duration_cast<std::chrono::microseconds>(
@@ -649,6 +707,10 @@ namespace IconRules
 			const bool hasRowKey = hasMuseum || hasQuest || hasEnchant || hasNew || hasKnown || hasKnownEffect || hasUpgrade || hasBest ||
 				hasFavorite;
 			const bool isStatusIcon = a_rule.contains("statusIcon");
+			if (g_loadingPack && (isStatusIcon || hasLabel || hasStatus)) {
+				skip("pack files support item rules only");
+				return;
+			}
 			if (isStatusIcon && a_rule.contains("icon")) {
 				skip("rule has both icon and statusIcon");
 				return;
@@ -1191,11 +1253,12 @@ namespace IconRules
 					++a_counts.statusRules;
 					return;
 				}
+				auto& byType = g_loadingPack ? g_packByType : g_byType;
 				for (const auto type : types) {
-					g_byType[type].push_back(&g_rules.back());
+					byType[type].push_back(&g_rules.back());
 				}
 				if (types.empty()) {
-					g_anyType.push_back(&g_rules.back());
+					(g_loadingPack ? g_packAnyType : g_anyType).push_back(&g_rules.back());
 				}
 				++a_counts.rules;
 				if (hasType) {
@@ -1259,15 +1322,16 @@ namespace IconRules
 				g_rules.push_back(Rule{ fullPath, priority, ++g_order, a_origin,
 					types, {}, {}, {}, {}, false, {}, true });
 				const auto* rule = &g_rules.back();
+				auto& byForm = g_loadingPack ? g_packByForm : g_byForm;
 				for (const auto formID : resolved) {
 					++a_counts.forms;
-					const auto it = g_byForm.find(formID);
-					if (it == g_byForm.end() || Better(rule, it->second)) {
-						if (it != g_byForm.end()) {
+					const auto it = byForm.find(formID);
+					if (it == byForm.end() || Better(rule, it->second)) {
+						if (it != byForm.end()) {
 							logger::debug("{}: form {:08X} replaces {} (priority {} -> {})", a_origin, formID,
 								it->second->origin, it->second->priority, priority);
 						}
-						g_byForm.insert_or_assign(formID, rule);
+						byForm.insert_or_assign(formID, rule);
 					}
 				}
 				++a_counts.rules;
@@ -1566,6 +1630,8 @@ namespace IconRules
 			return true;
 		}
 
+		void LoadParsed(const std::string& name, const nlohmann::json& json, Counts& a_total);
+
 		void LoadFile(const std::filesystem::path& a_path, Counts& a_total)
 		{
 			const auto name = a_path.filename().string();
@@ -1576,7 +1642,7 @@ namespace IconRules
 				g_fileStats.push_back({ name, 0, 0, 0, true });
 				return;
 			}
-			const auto json = nlohmann::json::parse(stream, nullptr, false, true);
+			auto json = nlohmann::json::parse(stream, nullptr, false, true);
 			const bool hasCategories = json.is_object() && json.contains("categoryIcons");
 			const bool hasMapMarkers = json.is_object() && json.contains("mapMarkers");
 			if (json.is_discarded() || !json.is_object() || !json.contains("version") ||
@@ -1587,6 +1653,17 @@ namespace IconRules
 				g_fileStats.push_back({ name, 0, 0, 0, true });
 				return;
 			}
+			if (json.contains(kPackMarker) && json[kPackMarker].is_boolean() && json[kPackMarker].get<bool>()) {
+				g_packFiles.emplace_back(name, std::move(json));
+				return;
+			}
+			LoadParsed(name, json, a_total);
+		}
+
+		void LoadParsed(const std::string& name, const nlohmann::json& json, Counts& a_total)
+		{
+			const bool hasCategories = json.contains("categoryIcons");
+			const bool hasMapMarkers = json.contains("mapMarkers");
 			std::string root(kIconRoot);
 			if (json.contains("iconRoot")) {
 				root = json["iconRoot"].is_string() ? json["iconRoot"].get<std::string>() : std::string{};
@@ -1623,6 +1700,83 @@ namespace IconRules
 		}
 	}
 
+	namespace
+	{
+		void ScanItemArt(Counts& a_total)
+		{
+			const auto start = std::chrono::steady_clock::now();
+			const auto origin = std::format("item art {}", g_itemArtFolder);
+			std::size_t files = 0;
+			std::size_t forms = 0;
+			std::size_t unresolved = 0;
+			std::error_code ec;
+			auto folder = "Data/" + g_itemArtFolder;
+			folder.pop_back();
+			for (std::filesystem::directory_iterator it{ folder, ec }, end; !ec && it != end; it.increment(ec)) {
+				const auto name = it->path().filename().string();
+				if (Lower(it->path().extension().string()) != ".png") {
+					continue;
+				}
+				++files;
+				const auto stem = it->path().stem().string();
+				const auto dash = Lower(stem).rfind("-0x");
+				const auto formID = dash == std::string::npos || dash == 0 ?
+				                        RE::FormID{ 0 } :
+				                        ResolveForm(stem.substr(0, dash) + "|" + stem.substr(dash + 1), origin, true);
+				if (!formID) {
+					++unresolved;
+					continue;
+				}
+				g_rules.push_back(Rule{ g_itemArtFolder + name, kFormTier, ++g_order, std::format("{}{}", g_itemArtFolder, name),
+					{}, {}, {}, {}, {}, false, {}, true });
+				const auto* rule = &g_rules.back();
+				const auto found = g_packByForm.find(formID);
+				if (found == g_packByForm.end() || Better(rule, found->second)) {
+					g_packByForm.insert_or_assign(formID, rule);
+				}
+				++forms;
+			}
+			if (ec) {
+				logger::warn("{}: cannot list item art: {}", g_itemArtFolder, ec.message());
+			}
+			logger::info("PartySheet item art: {} files, {} forms, {} unresolved, scanned in {:.1f} ms", files, forms, unresolved,
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+			g_fileStats.push_back({ g_itemArtFolder, forms, 0, unresolved, false });
+			a_total.rules += forms;
+			a_total.forms += forms;
+		}
+
+		void LoadPack(bool a_live)
+		{
+			if (g_packLoaded) {
+				return;
+			}
+			g_packLoaded = true;
+			const auto start = std::chrono::steady_clock::now();
+			const auto firstNew = g_rules.size();
+			Counts counts;
+			g_loadingPack = true;
+			ScanItemArt(counts);
+			for (const auto& [name, json] : g_packFiles) {
+				LoadParsed(name, json, counts);
+			}
+			g_loadingPack = false;
+			g_packFiles.clear();
+			for (auto& [type, rules] : g_packByType) {
+				std::ranges::sort(rules, [](const Rule* a, const Rule* b) { return Better(a, b); });
+			}
+			std::ranges::sort(g_packAnyType, [](const Rule* a, const Rule* b) { return Better(a, b); });
+			if (g_keywordsResolved) {
+				KeywordCounts keywords;
+				for (auto i = firstNew; i < g_rules.size(); ++i) {
+					ResolveRuleKeywords(g_rules[i], keywords);
+				}
+			}
+			logger::info("PartySheet packs: {} rules, {} forms loaded in {:.1f} ms ({})", counts.rules, counts.forms,
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), a_live ? "live" : "startup");
+		}
+	}
+
 	void Load()
 	{
 		static bool loaded = false;
@@ -1654,11 +1808,13 @@ namespace IconRules
 		});
 		Counts total;
 		for (const auto& file : files) {
-			if (!g_partySheetPacks && Lower(file.filename().string()) == kPartySheetPacksFile) {
-				logger::info("{}: skipped ([PartySheet] bPackIcons=0)", file.filename().string());
-				continue;
-			}
 			LoadFile(file, total);
+		}
+		g_baseLoaded = true;
+		if (g_menuPacks || g_lootPacks) {
+			LoadPack(false);
+		} else {
+			logger::info("PartySheet packs: skipped, pack icons off ({} pack files)", g_packFiles.size());
 		}
 		for (auto& [type, rules] : g_byType) {
 			std::ranges::sort(rules, [](const Rule* a, const Rule* b) { return Better(a, b); });
@@ -1734,9 +1890,20 @@ namespace IconRules
 		g_debug = Settings{ a_matches, a_timing };
 	}
 
-	void SetPartySheetPacks(bool a_enabled)
+	void SetPartySheetPacks(bool a_menus, bool a_recentLoot, std::string a_itemArtFolder)
 	{
-		g_partySheetPacks = a_enabled;
+		g_menuPacks = a_menus;
+		g_lootPacks = a_recentLoot;
+		if (!g_packLoaded) {
+			if (ValidRoot(a_itemArtFolder)) {
+				g_itemArtFolder = std::move(a_itemArtFolder);
+			} else {
+				logger::warn("[PartySheet] sItemArtFolder '{}' must start with Interface/, keeping {}", a_itemArtFolder, g_itemArtFolder);
+			}
+		}
+		if (g_baseLoaded && (a_menus || a_recentLoot)) {
+			LoadPack(true);
+		}
 	}
 
 	void SetStatusSources(const StatusSources& a_sources)
@@ -1928,13 +2095,28 @@ namespace IconRules
 
 	const std::string* Find(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status)
 	{
-		const auto* rule = Best(a_formID, a_label, a_status);
+		const auto* rule = Best(a_formID, a_label, a_status, g_menuPacks);
+		return rule ? &rule->path : nullptr;
+	}
+
+	bool IsPackArt(RE::FormID a_formID, std::int32_t a_status)
+	{
+		if (!g_menuPacks || !g_packLoaded) {
+			return false;
+		}
+		const auto* pack = ResolvePack(a_formID);
+		return pack && Best(a_formID, {}, a_status, true) == pack;
+	}
+
+	const std::string* FindRecentLoot(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status)
+	{
+		const auto* rule = Best(a_formID, a_label, a_status, g_lootPacks);
 		return rule ? &rule->path : nullptr;
 	}
 
 	const std::string* FindOrigin(RE::FormID a_formID, std::string_view a_label, std::int32_t a_status)
 	{
-		const auto* rule = Best(a_formID, a_label, a_status);
+		const auto* rule = Best(a_formID, a_label, a_status, g_menuPacks);
 		return rule ? &rule->origin : nullptr;
 	}
 
@@ -2049,9 +2231,18 @@ namespace IconRules
 		return g_coMAP != nullptr;
 	}
 
+	std::string CoMAPName(RE::TESObjectREFR* a_ref)
+	{
+		if (!g_coMAP || !a_ref) {
+			return {};
+		}
+		return Lower(g_coMAP->GetCustomMarkerName(a_ref));
+	}
+
 	void ClearCache()
 	{
 		g_cache.clear();
+		g_packCache.clear();
 		g_mapCache.clear();
 		g_loggedLabels.clear();
 		g_loggedStatus.clear();
